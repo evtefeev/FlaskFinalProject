@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Мої замовлення</title>
+</head>
+<body>
+    {% include '_navigation.html' %}
+    <h2>Ваші замовлення</h2>
+    {% for order in us_orders %}
+        <p>Замовлення №{{ order.id }} від {{ order.order_time }}</p>
+        <button><a href="/my_order/{{ order.id }}">Переглянути деталі</a></button>
+    {% endfor %}
+</body>
+</html>

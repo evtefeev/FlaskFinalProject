@@ -1,10 +1,11 @@
 import secrets
+import uuid
 
 from flask import Flask, render_template, session, request, flash, url_for, redirect
 import dotenv
 import os
-from database import Session, Users
-from flask_login import login_user, LoginManager
+from database import Menu, Session, Users
+from flask_login import login_required, login_user, LoginManager, current_user
 
 dotenv.load_dotenv()
 
@@ -13,20 +14,20 @@ SECRET_KEY = os.environ.get("SECRET_KEY")
 app = Flask(__name__)
 
 
-FILES_PATH = 'static/menu'
+FILES_PATH = "static/menu"
 
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB
-app.config['MAX_FORM_MEMORY_SIZE'] = 1024 * 1024  # 1MB
-app.config['MAX_FORM_PARTS'] = 500
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16MB
+app.config["MAX_FORM_MEMORY_SIZE"] = 1024 * 1024  # 1MB
+app.config["MAX_FORM_PARTS"] = 500
 
-app.config['SESSION_COOKIE_SAMESITE'] = 'Strict'
+app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
 
-app.config['SECRET_KEY'] = SECRET_KEY
+app.config["SECRET_KEY"] = SECRET_KEY
 
 
 login_manager = LoginManager()
 login_manager.init_app(app)
-login_manager.login_view = 'login'
+login_manager.login_view = "login"
 
 
 @login_manager.user_loader
@@ -50,30 +51,35 @@ def apply_csp(response):
         f"form-action 'self'"
     )
     response.headers["Content-Security-Policy"] = csp
-    response.set_cookie('nonce', nonce)
+    response.set_cookie("nonce", nonce)
     return response
 
 
-@app.route('/')
+@app.route("/")
 def home():
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_hex(16)
-    return render_template('home.html')
+    return render_template("home.html", user=current_user)
 
 
-@app.route("/register", methods=['GET', 'POST'])
+@app.route("/register", methods=["GET", "POST"])
 def register():
-    if request.method == 'POST':
+    if request.method == "POST":
         if request.form.get("csrf_token") != session["csrf_token"]:
             return "Запит заблоковано!", 403
-        nickname = request.form['nickname']
-        email = request.form['email']
-        password = request.form['password']
+        nickname = request.form["nickname"]
+        email = request.form["email"]
+        password = request.form["password"]
 
         with Session() as cursor:
-            if cursor.query(Users).filter_by(email=email).first() or cursor.query(Users).filter_by(nickname=nickname).first():
-                flash('Користувач з таким email або нікнеймом вже існує!', 'danger')
-                return render_template('register.html', csrf_token=session["csrf_token"])
+            if (
+                cursor.query(Users).filter_by(email=email).first()
+                or cursor.query(Users).filter_by(nickname=nickname).first()
+            ):
+                flash("Користувач з таким email або нікнеймом вже існує!", "danger")
+                return render_template(
+                    "register.html", csrf_token=session["csrf_token"]
+                )
 
             new_user = Users(nickname=nickname, email=email)
             new_user.set_password(password)
@@ -81,14 +87,108 @@ def register():
             cursor.commit()
             cursor.refresh(new_user)
             login_user(new_user)
-            return redirect(url_for('home'))
-    return render_template('register.html', csrf_token=session["csrf_token"])
+            return redirect(url_for("home"))
+    return render_template("register.html", csrf_token=session["csrf_token"])
 
 
-@app.route('/login')
+@app.route("/login", methods=["GET", "POST"])
 def login():
-    return render_template('login.html')
+    if request.method == "POST":
+        if request.form.get("csrf_token") != session["csrf_token"]:
+            return "Запит заблоковано!", 403
+
+        nickname = request.form["nickname"]
+        password = request.form["password"]
+
+        with Session() as cursor:
+            user = cursor.query(Users).filter_by(nickname=nickname).first()
+            if user and user.check_password(password):
+                login_user(user)
+                return redirect(url_for("home"))
+
+            flash("Неправильний nickname або пароль!", "danger")
+
+    return render_template("login.html", csrf_token=session["csrf_token"])
 
 
-if __name__ == '__main__':
+@app.route("/add_position", methods=["GET", "POST"])
+@login_required
+def add_position():
+    if current_user.nickname != "admin":
+        return redirect(url_for("home"))
+
+    if request.method == "POST":
+        if request.form.get("csrf_token") != session["csrf_token"]:
+            return "Запит заблоковано!", 403
+
+        name = request.form["name"]
+        file = request.files.get("img")
+        ingredients = request.form["ingredients"]
+        description = request.form["description"]
+        price = request.form["price"]
+        weight = request.form["weight"]
+
+        if not file or not file.filename:
+            return "Файл не вибрано або завантаження не вдалося"
+
+        unique_filename = f"{uuid.uuid4()}_{file.filename}"
+        output_path = os.path.join("static/menu", unique_filename)
+
+        with open(output_path, "wb") as f:
+            f.write(file.read())
+
+        with Session() as cursor:
+            new_position = Menu(
+                name=name,
+                ingredients=ingredients,
+                description=description,
+                price=price,
+                weight=weight,
+                file_name=unique_filename,
+            )
+            cursor.add(new_position)
+            cursor.commit()
+
+        flash("Позицію додано успішно!")
+
+    return render_template("add_position.html", csrf_token=session["csrf_token"])
+
+
+@app.route("/menu")
+def menu():
+    with Session() as session:
+        all_positions = session.query(Menu).filter_by(active=True).all()
+    return render_template("menu.html", all_positions=all_positions)
+
+
+@app.route("/position/<name>", methods=["GET", "POST"])
+def position(name):
+    with Session() as cursor:
+        us_position = cursor.query(Menu).filter_by(active=True, name=name).first()
+    if request.method == "POST":
+        if request.form.get("csrf_token") != session["csrf_token"]:
+            return "Запит заблоковано!", 403
+
+        position_id = request.form.get("id")
+        position_num = request.form.get("num")
+        if "basket" not in session:
+            basket = {}
+        else:
+            basket = session.get("basket")
+        basket[position_id] = {"name": us_position.name, "count": position_num}
+        session["basket"] = basket
+        flash("Позицію додано у кошик!")
+
+    return render_template(
+        "position.html", csrf_token=session["csrf_token"], position=us_position
+    )
+
+
+@app.route("/test_basket")
+def test_basket():
+    basket = session.get("basket", {})
+    return basket
+
+
+if __name__ == "__main__":
     app.run(debug=True)
